@@ -1,6 +1,9 @@
 package com.mohamed.assistant
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -9,6 +12,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
 import android.widget.Button
@@ -16,6 +20,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -31,34 +36,50 @@ class MainActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private lateinit var transcript: TextView
     private lateinit var wakeInfo: TextView
+    private lateinit var version: TextView
+    private lateinit var diagInfo: TextView
+    private lateinit var diagLog: TextView
     private lateinit var toggle: Button
 
     private val ui = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() {
             refresh()
-            ui.postDelayed(this, 1000)
+            ui.postDelayed(this, 700)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        Diag.init(this)
         prefs = Prefs(this)
         memory = MemoryStore(this)
 
         status = findViewById(R.id.status)
         transcript = findViewById(R.id.transcript)
         wakeInfo = findViewById(R.id.wakeInfo)
+        version = findViewById(R.id.version)
+        version.text = "نسخة " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")"
+        diagInfo = findViewById(R.id.diagInfo)
+        diagLog = findViewById(R.id.diagLog)
         toggle = findViewById(R.id.btnToggle)
 
+        findViewById<Button>(R.id.btnTalk).setOnClickListener { talkNow() }
         toggle.setOnClickListener {
             if (AssistantService.isRunning) stopAssistant() else startAssistant()
         }
         findViewById<Button>(R.id.btnSettings).setOnClickListener { showSettings() }
         findViewById<Button>(R.id.btnBattery).setOnClickListener { showBatteryHelp() }
         findViewById<Button>(R.id.btnClear).setOnClickListener { confirmClear() }
+        findViewById<Button>(R.id.btnCopy).setOnClickListener { copyDiag() }
+        findViewById<Button>(R.id.btnTts).setOnClickListener { showVoiceHelp() }
+        findViewById<Button>(R.id.btnClearLog).setOnClickListener {
+            Diag.clear()
+            refresh()
+        }
 
+        Diag.add("app opened")
         requestPermissions()
         if (prefs.apiKey.isBlank()) showKeyDialog()
     }
@@ -66,7 +87,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refresh()
-        ui.postDelayed(tick, 1000)
+        ui.postDelayed(tick, 700)
     }
 
     override fun onPause() {
@@ -74,27 +95,54 @@ class MainActivity : AppCompatActivity() {
         ui.removeCallbacks(tick)
     }
 
+    private fun hasMic(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun f3(v: Float): String = String.format(Locale.US, "%.3f", v)
+
+    private fun wakeWordLabel(): String =
+        if (prefs.wakeModel.contains("alexa")) "أليكسا" else "هي جارفس"
+
     private fun refresh() {
         val running = AssistantService.isRunning
         status.text = if (running) AssistantService.state.ar else "واقف"
         toggle.text = if (running) "وقّف" else "شغّل"
-        wakeInfo.text = buildString {
-            append("كلمة التشغيل: ")
-            append(if (prefs.wakeModel.contains("alexa")) "أليكسا" else "هي جارفس")
-            if (prefs.apiKey.isBlank()) append("  •  مفيش مفتاح Gemini")
-            if (running) {
-                append("  •  آخر نتيجة: ")
-                append(String.format(Locale.US, "%.2f", AssistantService.lastScore))
-                append("  (أعلى: ")
-                append(String.format(Locale.US, "%.2f", AssistantService.peakScore))
-                append(")")
-            }
-            val err = AssistantService.lastError
-            if (err.isNotBlank()) append("  •  ").append(err)
+        wakeInfo.text = "الكلمة: " + wakeWordLabel() +
+            "  •  الموديل: " + prefs.wakeModel +
+            "  •  الحد: " + f3(prefs.threshold)
+
+        val sb = StringBuilder()
+        sb.append("الخدمة: ").append(if (running) "شغالة" else "واقفة")
+        sb.append("   الإذن: ").append(if (hasMic()) "متاح" else "مش متاح")
+        sb.append("\nمايك: ").append(AssistantService.recSource)
+            .append("  ").append(AssistantService.recRate).append(" هرتز")
+            .append("  قنوات ").append(AssistantService.recChannels)
+            .append("  بافر ").append(AssistantService.recBufBytes)
+        sb.append("\nمستوى الصوت: ").append(f3(AssistantService.lastRms))
+            .append("   أعلى: ").append(f3(AssistantService.peakRms))
+        sb.append("\nنتيجة الكلمة: ").append(f3(AssistantService.lastScore))
+            .append("   أعلى: ").append(f3(AssistantService.peakScore))
+            .append("   الحد: ").append(f3(prefs.threshold))
+        sb.append("\nقطع: ").append(AssistantService.chunks)
+            .append("   حساب: ").append(AssistantService.lastChunkMs).append(" مللي")
+            .append("   قراءة: ").append(AssistantService.lastRead)
+        if (running) {
+            sb.append("\nشغال من: ")
+                .append((SystemClock.elapsedRealtime() - AssistantService.startedAt) / 1000)
+                .append(" ثانية")
         }
+        sb.append("\nتحميل الموديل: ").append(AssistantService.modelLoadMs).append(" مللي")
+        val err = AssistantService.lastError
+        if (err.isNotBlank()) sb.append("\nآخر خطأ: ").append(err)
+        val reply = AssistantService.lastReply
+        if (reply.isNotBlank()) sb.append("\nآخر رد: ").append(reply.take(120))
+        diagInfo.text = sb.toString()
+        diagLog.text = Diag.text(24)
+
         val turns = memory.recent(12)
         transcript.text = if (turns.isEmpty()) {
-            "لسه مفيش حاجة. شغّل وقول كلمة التشغيل."
+            "لسه مفيش حاجة."
         } else {
             turns.joinToString("\n\n") { t ->
                 (if (t.role == "user") "محمد: " else "المساعد: ") + t.text
@@ -102,24 +150,54 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun copyDiag() {
+        val text = diagInfo.text.toString() + "\n\n--- log ---\n" + Diag.text(40)
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("assistant-diag", text))
+            Toast.makeText(this, "اتنسخ، ابعته", Toast.LENGTH_SHORT).show()
+        } catch (t: Throwable) {
+            Toast.makeText(this, "مش قادر أنسخ", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun requestPermissions() {
         val needed = ArrayList<String>()
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-            != PackageManager.PERMISSION_GRANTED
-        ) needed.add(Manifest.permission.RECORD_AUDIO)
+        if (!hasMic()) needed.add(Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
         ) needed.add(Manifest.permission.POST_NOTIFICATIONS)
         if (needed.isNotEmpty()) {
+            Diag.add("requesting permissions $needed")
             ActivityCompat.requestPermissions(this, needed.toTypedArray(), 7)
         }
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 7 && prefs.enabled) startAssistant()
+        Diag.add("permission result mic=${hasMic()} results=${grantResults.joinToString(",")}")
+        if (requestCode == 7 && prefs.enabled && hasMic()) startServiceOnly()
         refresh()
+    }
+
+    private fun talkNow() {
+        if (prefs.apiKey.isBlank()) {
+            showKeyDialog()
+            return
+        }
+        prefs.enabled = true
+        if (!hasMic()) {
+            requestPermissions()
+            return
+        }
+        AssistantService.requestTalk(this)
+        Diag.add("talk button pressed")
+        ui.postDelayed({ refresh() }, 500)
     }
 
     private fun startAssistant() {
@@ -127,17 +205,22 @@ class MainActivity : AppCompatActivity() {
             showKeyDialog()
             return
         }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
+        prefs.enabled = true
+        if (!hasMic()) {
             requestPermissions()
             return
         }
-        prefs.enabled = true
+        requestPermissions()
+        startServiceOnly()
+    }
+
+    private fun startServiceOnly() {
         try {
             AssistantService.start(this)
             RestartReceiver.scheduleWatchdog(this)
+            Diag.add("startService requested")
         } catch (t: Throwable) {
+            Diag.add("START FAILED " + Diag.throwable(t))
             Toast.makeText(this, "مش قادر أشغله: ${t.message}", Toast.LENGTH_LONG).show()
         }
         ui.postDelayed({ refresh() }, 600)
@@ -147,6 +230,7 @@ class MainActivity : AppCompatActivity() {
         prefs.enabled = false
         RestartReceiver.cancelWatchdog(this)
         AssistantService.stop(this)
+        Diag.add("stopService requested")
         ui.postDelayed({ refresh() }, 400)
     }
 
@@ -171,6 +255,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("احفظ") { _, _ ->
                 prefs.apiKey = input.text.toString()
                 prefs.resolvedModel = ""
+                Diag.add("api key saved, length=${prefs.apiKey.length}")
                 refresh()
                 if (prefs.apiKey.isNotBlank()) startAssistant()
             }
@@ -209,6 +294,24 @@ class MainActivity : AppCompatActivity() {
         if (prefs.wakeModel.contains("alexa")) group.check(2) else group.check(1)
         box.addView(group)
 
+        val thresholdLabel = TextView(this).apply {
+            text = "الحساسية (الحد): " + f3(prefs.threshold)
+            setPadding(0, 24, 0, 0)
+        }
+        box.addView(thresholdLabel)
+        val seek = SeekBar(this).apply {
+            max = 70
+            progress = ((prefs.threshold - 0.2f) * 100).toInt().coerceIn(0, 70)
+        }
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                thresholdLabel.text = "الحساسية (الحد): " + f3(0.2f + progress / 100f)
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        box.addView(seek)
+
         box.addView(TextView(this).apply {
             text = "الموديل (سيبه فاضي وهو بيختار لوحده)"
             setPadding(0, 24, 0, 0)
@@ -226,8 +329,11 @@ class MainActivity : AppCompatActivity() {
                 val changedKey = input.text.toString().trim() != prefs.apiKey
                 prefs.apiKey = input.text.toString()
                 if (changedKey) prefs.resolvedModel = ""
-                prefs.wakeModel = if (group.checkedRadioButtonId == 2) "alexa_v0.1.onnx" else "hey_jarvis_v0.1.onnx"
+                prefs.wakeModel =
+                    if (group.checkedRadioButtonId == 2) "alexa_v0.1.onnx" else "hey_jarvis_v0.1.onnx"
                 prefs.model = modelInput.text.toString()
+                prefs.threshold = 0.2f + seek.progress / 100f
+                Diag.add("settings saved: wake=${prefs.wakeModel} threshold=${prefs.threshold} model=${prefs.model}")
                 if (AssistantService.isRunning) {
                     AssistantService.stop(this)
                     ui.postDelayed({ AssistantService.start(this) }, 800)
@@ -251,6 +357,36 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("افتح إعدادات البطارية") { _, _ -> openBatterySettings() }
             .setNegativeButton("تمام", null)
             .show()
+    }
+
+    private fun showVoiceHelp() {
+        AlertDialog.Builder(this)
+            .setTitle("صوت الرد")
+            .setMessage(
+                "التطبيق بيرد بصوت الموبايل، وموبايلك مفيهوش صوت عربي متسطّب. الخطوات:\n\n" +
+                    "١. دوس إعدادات الصوت تحت.\n" +
+                    "٢. اختار محرك الصوت: Google Speech Services أو Samsung TTS.\n" +
+                    "٣. دوس تثبيت بيانات الصوت (Install voice data) واختار العربية.\n" +
+                    "٤. ارجع للتطبيق. لو Google مش موجود، نزّل Speech Recognition & Synthesis من Play.\n\n" +
+                    "لحد ما ده يتظبط، أي رد من المساعد بيظهر مكتوب في التطبيق تحت."
+            )
+            .setPositiveButton("إعدادات الصوت") { _, _ -> openTtsSettings() }
+            .setNegativeButton("تمام", null)
+            .show()
+    }
+
+    private fun openTtsSettings() {
+        val tries = listOf(
+            Intent("com.android.settings.TTS_SETTINGS"),
+            Intent("android.settings.VOICE_INPUT_SETTINGS"),
+            Intent(Settings.ACTION_SETTINGS)
+        )
+        for (i in tries) {
+            try {
+                startActivity(i)
+                return
+            } catch (_: Throwable) {}
+        }
     }
 
     private fun openBatterySettings() {
