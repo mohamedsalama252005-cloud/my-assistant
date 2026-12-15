@@ -3,18 +3,21 @@ package com.mohamed.assistant
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** Finds and downloads a newer APK from the app's own GitHub releases. */
 object Updater {
 
-    private const val API = "https://api.github.com/repos/mohamedsalama252005-cloud/my-assistant/releases/latest"
+    private const val LIST = "https://api.github.com/repos/mohamedsalama252005-cloud/my-assistant/releases?per_page=10"
     private const val ASSET = "assistant.apk"
 
     data class Info(val tag: String, val version: String, val url: String, val size: Long, val notes: String)
 
     fun fetchLatest(): Info {
-        val c = URL(API).openConnection() as HttpURLConnection
+        // /releases/latest lags behind a freshly published release, so read the list and pick
+        // the highest version number ourselves.
+        val c = URL(LIST).openConnection() as HttpURLConnection
         try {
             c.requestMethod = "GET"
             c.connectTimeout = 15000
@@ -27,10 +30,22 @@ object Updater {
             if (code != 200) {
                 throw IllegalStateException("GitHub رد " + code + (if (body.isBlank()) "" else ": " + body.take(120)))
             }
-            val json = JSONObject(body)
-            val tag = json.optString("tag_name", "")
-            if (tag.isBlank()) throw IllegalStateException("مفيش نسخة على GitHub")
-            val assets = json.optJSONArray("assets")
+            val arr = JSONArray(body)
+            var best: JSONObject? = null
+            var bestVersion = ""
+            for (i in 0 until arr.length()) {
+                val r = arr.optJSONObject(i) ?: continue
+                if (r.optBoolean("draft") || r.optBoolean("prerelease")) continue
+                val v = r.optString("tag_name", "").trim().removePrefix("v")
+                if (v.isBlank()) continue
+                if (best == null || isNewer(v, bestVersion)) {
+                    best = r
+                    bestVersion = v
+                }
+            }
+            val release = best ?: throw IllegalStateException("مفيش نسخ على GitHub")
+            val tag = release.optString("tag_name", bestVersion)
+            val assets = release.optJSONArray("assets")
             var url = ""
             var size = 0L
             if (assets != null) {
@@ -43,7 +58,7 @@ object Updater {
                 }
             }
             if (url.isBlank()) throw IllegalStateException("الملف مش موجود في النسخة " + tag)
-            return Info(tag, tag.trim().removePrefix("v"), url, size, json.optString("body", ""))
+            return Info(tag, bestVersion, url, size, release.optString("body", ""))
         } finally {
             try { c.disconnect() } catch (_: Throwable) {}
         }

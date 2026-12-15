@@ -28,6 +28,11 @@ class Prefs(context: Context) {
         get() = sp.getFloat("threshold", 0.5f)
         set(v) { sp.edit().putFloat("threshold", v).apply() }
 
+    /** Index of the audio source that last produced a wake hit. */
+    var audioSource: Int
+        get() = sp.getInt("audio_source", 0)
+        set(v) { sp.edit().putInt("audio_source", v).apply() }
+
     /** True when the user wants the assistant listening (survives reboots). */
     var enabled: Boolean
         get() = sp.getBoolean("enabled", false)

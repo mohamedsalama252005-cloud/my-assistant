@@ -53,15 +53,15 @@ object GeminiClient {
         }.toString()
 
         val res = post("$BASE/models/$model:generateContent", apiKey, body)
-        if (res.first == 404) throw ModelGoneException("model not found: $model")
-        if (res.first != 200) throw ApiException(describe(res.first, res.second))
+        if (res.first == 404) throw ModelGoneException("HTTP 404 model not found: " + model)
+        if (res.first != 200) throw ApiException("HTTP " + res.first + ": " + res.second.take(400))
         parseReply(res.second)
     }
 
     /** Ask Google which models this key can use, and pick a fast free-tier friendly one. */
     suspend fun pickModel(apiKey: String): String = withContext(Dispatchers.IO) {
         val res = get("$BASE/models?pageSize=200", apiKey)
-        if (res.first != 200) throw ApiException(describe(res.first, res.second))
+        if (res.first != 200) throw ApiException("HTTP " + res.first + " (list models): " + res.second.take(400))
         val models = JSONObject(res.second).optJSONArray("models") ?: throw ApiException("مفيش موديلات متاحة للمفتاح ده")
         val candidates = ArrayList<String>()
         for (i in 0 until models.length()) {
@@ -136,6 +136,7 @@ object GeminiClient {
         }
     }
 
+    @Suppress("unused")
     private fun describe(code: Int, body: String): String {
         var msg = ""
         try {

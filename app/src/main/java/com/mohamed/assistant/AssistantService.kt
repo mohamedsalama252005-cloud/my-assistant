@@ -112,14 +112,14 @@ class AssistantService : Service() {
     private var running = true
     private var worker: Thread? = null
 
-    // audio sources to try, raw first: processed sources can distort wake word audio
-    private val sources = ArrayDeque(
-        listOf(
-            MediaRecorder.AudioSource.UNPROCESSED to "UNPROCESSED",
-            MediaRecorder.AudioSource.MIC to "MIC",
-            MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION"
-        )
+    // audio sources to try, raw first: processed sources can distort wake word audio.
+    // We only move on when a source cannot be opened, never because it went quiet.
+    private val allSources = listOf(
+        MediaRecorder.AudioSource.UNPROCESSED to "UNPROCESSED",
+        MediaRecorder.AudioSource.MIC to "MIC",
+        MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION"
     )
+    private var sourceIndex = 0
     private var sourceName = "UNPROCESSED"
     private var lastPermLog = 0L
 
@@ -129,6 +129,7 @@ class AssistantService : Service() {
         Diag.add("onCreate " + BuildConfig.VERSION_NAME + "/" + BuildConfig.VERSION_CODE + " sdk=" + Build.VERSION.SDK_INT + " mic=" + hasMic())
         prefs = Prefs(this)
         memory = MemoryStore(this)
+        sourceIndex = prefs.audioSource.coerceIn(0, allSources.size - 1)
 
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { th, e ->
@@ -247,12 +248,13 @@ class AssistantService : Service() {
                 sleep(2000)
                 continue
             }
-            if (sources.isEmpty()) {
+            if (sourceIndex >= allSources.size) {
                 fail("مش قادر أفتح المايك")
                 sleep(3000)
+                sourceIndex = 0
                 continue
             }
-            val pair = sources.first()
+            val pair = allSources[sourceIndex]
             sourceName = pair.second
             var record: AudioRecord? = null
             try {
@@ -267,7 +269,7 @@ class AssistantService : Service() {
                     Diag.add("AudioRecord not initialized source=" + sourceName + " state=" + record.state)
                     try { record.release() } catch (_: Throwable) {}
                     record = null
-                    sources.removeFirst()
+                    sourceIndex++
                     continue
                 }
                 recRate = record.sampleRate
@@ -285,7 +287,7 @@ class AssistantService : Service() {
                 listen(record, detector)
             } catch (t: Throwable) {
                 Diag.add("AUDIO LOOP ERROR " + Diag.throwable(t))
-                sources.removeFirst()
+                sourceIndex++
                 sleep(1000)
             } finally {
                 try { record?.stop() } catch (_: Throwable) {}
@@ -337,10 +339,10 @@ class AssistantService : Service() {
                 lastScore = score
                 if (score > peakScore) peakScore = score
                 if (level < 0.0002f) quiet++ else quiet = 0
-                if (quiet > 100 && sources.size > 1) {
-                    Diag.add("no audio for 8s on " + sourceName + ", trying the next source")
-                    sources.removeFirst()
+                if (quiet > 1500) {
+                    Diag.add("60s of digital silence on " + sourceName + ", trying the next source")
                     quiet = 0
+                    sourceIndex++
                     restart = true
                     return@push
                 }
@@ -348,6 +350,7 @@ class AssistantService : Service() {
                 if (score >= prefs.threshold && now - lastTrigger > 1500) {
                     lastTrigger = now
                     Diag.add("WAKE HIT score=" + fmt(score) + " source=" + sourceName)
+                    prefs.audioSource = sourceIndex
                     handleUtterance(record)
                     if (running) setState(State.WAKE)
                 }
@@ -400,10 +403,11 @@ class AssistantService : Service() {
         var speechSamples = 0
         var silenceSamples = 0
         var totalSamples = 0
-        val maxSamples = 15 * WakeWordDetector.SAMPLE_RATE
+        var maxLevel = 0f
+        var minLevel = 1f
+        val maxSamples = 8 * WakeWordDetector.SAMPLE_RATE
         val speechStop = (1.1f * WakeWordDetector.SAMPLE_RATE).toInt()
-        val speechNeeded = (0.24f * WakeWordDetector.SAMPLE_RATE).toInt()
-        val giveUpAfter = (2.1f * WakeWordDetector.SAMPLE_RATE).toInt()
+        val speechNeeded = (0.2f * WakeWordDetector.SAMPLE_RATE).toInt()
 
         while (running && totalSamples < maxSamples) {
             val n = record.read(buf, 0, buf.size)
@@ -417,19 +421,23 @@ class AssistantService : Service() {
             System.arraycopy(buf, 0, pcm, pcmLen, n)
             pcmLen += n
             val level = level01(if (n == buf.size) buf else buf.copyOf(n))
-            if (level > 0.015f) {
+            if (level > maxLevel) maxLevel = level
+            if (level < minLevel) minLevel = level
+            if (level > 0.008f) {
                 speechSamples += n
                 silenceSamples = 0
             } else {
                 silenceSamples += n
             }
             if (speechSamples >= speechNeeded && silenceSamples >= speechStop) break
-            if (speechSamples == 0 && totalSamples >= giveUpAfter) break
         }
-        Diag.add("recorded speechSamples=" + speechSamples + " silence=" + silenceSamples + " total=" + totalSamples)
+        Diag.add(
+            "recorded speech=" + speechSamples + " silence=" + silenceSamples + " total=" + totalSamples +
+                " maxLevel=" + fmt(maxLevel) + " minLevel=" + fmt(minLevel) + " source=" + sourceName
+        )
 
-        if (speechSamples < speechNeeded || pcmLen < 6400) {
-            Diag.add("nothing said")
+        if (pcmLen < 4800) {
+            Diag.add("nothing captured, dropping")
             return
         }
 
@@ -474,6 +482,7 @@ class AssistantService : Service() {
             prefs.resolvedModel = model
             Diag.add("picked model " + model)
         }
+        Diag.add("gemini model=" + model + " keyLen=" + apiKey.length)
         return try {
             runBlocking {
                 GeminiClient.ask(apiKey, model, SystemPrompt.text(), memory.recent(12), wav)
@@ -491,12 +500,14 @@ class AssistantService : Service() {
     private fun friendly(t: Throwable): String {
         val m = t.message ?: ""
         return when {
-            m.contains("حد يومي") || m.contains("429") -> "الحد اليومي خلص، جرب بعد شوية."
-            m.contains("المفتاح") -> "المفتاح فيه مشكلة، راجعه في الإعدادات."
-            m.contains("سيرفر") -> "جوجل مش متاح دلوقتي."
-            m.contains("Unable to resolve host") || m.contains("timeout") || m.contains("Failed to connect") ->
-                "النت مش شغال."
-            else -> if (m.isBlank()) "حصلت مشكلة، جرب تاني." else m.take(120)
+            m.contains("HTTP 429") -> "الحد اليومي خلص، جرب بعد شوية. (429)"
+            m.contains("HTTP 400") || m.contains("HTTP 401") || m.contains("HTTP 403") ->
+                "المفتاح مرفوض، اعمله من جديد في الإعدادات. (" + m.take(60) + ")"
+            m.contains("HTTP 404") -> "الموديل مش موجود. (" + m.take(60) + ")"
+            m.contains("HTTP 5") -> "جوجل مش متاح دلوقتي. (" + m.take(60) + ")"
+            m.contains("Unable to resolve host") || m.contains("timeout") || m.contains("Failed to connect") ||
+                m.contains("UnknownHost") -> "النت مش شغال."
+            else -> if (m.isBlank()) "حصلت مشكلة، جرب تاني." else m.take(140)
         }
     }
 
