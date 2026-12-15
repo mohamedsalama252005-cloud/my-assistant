@@ -63,6 +63,15 @@ class AssistantService : Service() {
         var lastReply: String = ""
             private set
 
+        /** Live wake word score, so the app can show how close it is to firing. */
+        @Volatile
+        var lastScore: Float = 0f
+            private set
+
+        @Volatile
+        var peakScore: Float = 0f
+            private set
+
         fun start(context: Context) {
             val i = Intent(context, AssistantService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(i)
@@ -89,6 +98,8 @@ class AssistantService : Service() {
         memory = MemoryStore(this)
         createChannel()
         isRunning = true
+        peakScore = 0f
+        lastScore = 0f
         state = State.STARTING
         startForeground(NOTIF_ID, buildNotification(State.STARTING))
         initTts()
@@ -180,6 +191,8 @@ class AssistantService : Service() {
                 continue
             }
             val score = detector.process(chunk)
+            lastScore = score
+            if (score > peakScore) peakScore = score
             val now = SystemClock.elapsedRealtime()
             if (score >= prefs.threshold && now - lastTrigger > 1500) {
                 lastTrigger = now

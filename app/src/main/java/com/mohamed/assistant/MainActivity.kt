@@ -22,6 +22,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
@@ -81,6 +82,13 @@ class MainActivity : AppCompatActivity() {
             append("كلمة التشغيل: ")
             append(if (prefs.wakeModel.contains("alexa")) "أليكسا" else "هي جارفس")
             if (prefs.apiKey.isBlank()) append("  •  مفيش مفتاح Gemini")
+            if (running) {
+                append("  •  آخر نتيجة: ")
+                append(String.format(Locale.US, "%.2f", AssistantService.lastScore))
+                append("  (أعلى: ")
+                append(String.format(Locale.US, "%.2f", AssistantService.peakScore))
+                append(")")
+            }
             val err = AssistantService.lastError
             if (err.isNotBlank()) append("  •  ").append(err)
         }
