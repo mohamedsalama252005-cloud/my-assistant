@@ -40,6 +40,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var diagInfo: TextView
     private lateinit var diagLog: TextView
     private lateinit var toggle: Button
+    private lateinit var updateBtn: Button
+    private lateinit var updateInfo: TextView
+    private var pendingInstall: java.io.File? = null
 
     private val ui = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
@@ -64,6 +67,9 @@ class MainActivity : AppCompatActivity() {
         diagInfo = findViewById(R.id.diagInfo)
         diagLog = findViewById(R.id.diagLog)
         toggle = findViewById(R.id.btnToggle)
+        updateBtn = findViewById(R.id.btnUpdate)
+        updateInfo = findViewById(R.id.updateInfo)
+        updateBtn.setOnClickListener { checkForUpdate() }
 
         findViewById<Button>(R.id.btnTalk).setOnClickListener { talkNow() }
         toggle.setOnClickListener {
@@ -86,6 +92,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        val pending = pendingInstall
+        if (pending != null && pending.exists() && packageManager.canRequestPackageInstalls()) {
+            pendingInstall = null
+            installApk(pending)
+        }
         refresh()
         ui.postDelayed(tick, 700)
     }
@@ -183,6 +194,88 @@ class MainActivity : AppCompatActivity() {
         Diag.add("permission result mic=${hasMic()} results=${grantResults.joinToString(",")}")
         if (requestCode == 7 && prefs.enabled && hasMic()) startServiceOnly()
         refresh()
+    }
+
+    private fun checkForUpdate() {
+        updateBtn.isEnabled = false
+        updateInfo.text = "بدور على تحديث..."
+        Thread {
+            try {
+                val info = Updater.fetchLatest()
+                if (!Updater.isNewer(info.version, BuildConfig.VERSION_NAME)) {
+                    ui.post {
+                        updateInfo.text = "أنت على آخر نسخة (" + BuildConfig.VERSION_NAME + ")"
+                        updateBtn.isEnabled = true
+                    }
+                    return@Thread
+                }
+                Diag.add("update found " + info.tag)
+                ui.post { updateInfo.text = "فيه نسخة جديدة " + info.tag + "، بنزّل..." }
+                val dir = java.io.File(filesDir, "updates")
+                dir.mkdirs()
+                val apk = java.io.File(dir, "assistant.apk")
+                if (apk.exists()) apk.delete()
+                Updater.download(info, apk) { pct, done ->
+                    ui.post {
+                        updateInfo.text = if (pct >= 0) "بنزّل " + pct + "%"
+                        else "بنزّل " + (done / 1024) + " كيلو"
+                    }
+                }
+                Diag.add("update downloaded " + apk.length() + " bytes")
+                ui.post {
+                    updateInfo.text = "خلص التنزيل. أكد التثبيت من شاشة النظام."
+                    updateBtn.isEnabled = true
+                    installApk(apk)
+                }
+            } catch (t: Throwable) {
+                Diag.add("UPDATE ERROR " + Diag.throwable(t))
+                ui.post {
+                    updateInfo.text = "التحديث فشل: " + (t.message ?: "مش عارف السبب")
+                    updateBtn.isEnabled = true
+                }
+            }
+        }.start()
+    }
+
+    private fun installApk(file: java.io.File) {
+        if (!packageManager.canRequestPackageInstalls()) {
+            pendingInstall = file
+            AlertDialog.Builder(this)
+                .setTitle("اسمح بالتثبيت مرة واحدة")
+                .setMessage(
+                    "عشان التطبيق يحدّث نفسه، لازم تسمح له يثبّت تطبيقات مرة واحدة. " +
+                        "هتفتح شاشة الإعدادات، شغّل الخيار وارجع للتطبيق، والتثبيت هيكمل لوحده."
+                )
+                .setPositiveButton("افتح الإعدادات") { _, _ ->
+                    try {
+                        startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName")
+                            )
+                        )
+                    } catch (t: Throwable) {
+                        Diag.add("cannot open unknown sources settings " + Diag.throwable(t))
+                    }
+                }
+                .setNegativeButton("بعدين", null)
+                .show()
+            return
+        }
+        try {
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                this, "$packageName.fileprovider", file
+            )
+            val i = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(i)
+            Diag.add("installer launched")
+        } catch (t: Throwable) {
+            Diag.add("INSTALL LAUNCH FAILED " + Diag.throwable(t))
+            updateInfo.text = "مش قادر أفتح التثبيت: " + (t.message ?: "")
+        }
     }
 
     private fun talkNow() {
