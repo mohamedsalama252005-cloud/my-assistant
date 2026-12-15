@@ -24,3 +24,15 @@
 
 GitHub Actions بيبني الـ APK على كل push على `main` وينشره في Releases.
 مفيش أي مفتاح أو سر في الكود: مفتاح Gemini بيتكتب جوه التطبيق على الموبايل بس.
+
+## التحقق من كلمة التشغيل
+
+فيه أداة صغيرة بتشغّل نفس خطوات التطبيق على الكمبيوتر (نفس مكتبة ONNX Runtime):
+
+```
+curl -O https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime/1.19.2/onnxruntime-1.19.2.jar
+cd tools && javac -cp onnxruntime.jar WakeWordCheck.java
+java -cp .:onnxruntime.jar WakeWordCheck ../app/src/main/assets your.wav
+```
+
+لازم تطلع فوق 0.5 لكلمة التشغيل، وقريبة من صفر للكلام العادي.

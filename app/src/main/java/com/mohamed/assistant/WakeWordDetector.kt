@@ -97,9 +97,11 @@ class WakeWordDetector(context: Context, wakeModelAsset: String) {
                 val out = res[0] as OnnxTensor
                 val info = out.info as TensorInfo
                 val dims = info.shape
-                val frames = if (dims.size >= 3) dims[1].toInt() else 0
                 var total = 1
                 for (d in dims) total *= d.toInt()
+                // The mel model returns [frames, 1, 1, 32]; derive frames from the total size so
+                // the shape's dynamic dimensions never matter.
+                val frames = total / MEL_BINS
                 val flat = FloatArray(total)
                 out.floatBuffer.get(flat)
                 val list = ArrayList<FloatArray>(frames)
