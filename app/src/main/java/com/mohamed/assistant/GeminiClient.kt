@@ -58,8 +58,8 @@ object GeminiClient {
         parseReply(res.second)
     }
 
-    /** Ask Google which models this key can use, and pick a fast free-tier friendly one. */
-    suspend fun pickModel(apiKey: String): String = withContext(Dispatchers.IO) {
+    /** Ask Google which models this key can use, best first. */
+    suspend fun rankedModels(apiKey: String): List<String> = withContext(Dispatchers.IO) {
         val res = get("$BASE/models?pageSize=200", apiKey)
         if (res.first != 200) throw ApiException("HTTP " + res.first + " (list models): " + res.second.take(400))
         val models = JSONObject(res.second).optJSONArray("models") ?: throw ApiException("مفيش موديلات متاحة للمفتاح ده")
@@ -81,8 +81,10 @@ object GeminiClient {
             candidates.add(name)
         }
         if (candidates.isEmpty()) throw ApiException("مفيش موديل شغال بالمفتاح ده")
-        candidates.sortedBy { rank(it) }.first()
+        candidates.sortedBy { rank(it) }
     }
+
+    suspend fun pickModel(apiKey: String): String = rankedModels(apiKey).first()
 
     private fun rank(name: String): Int {
         val l = name.lowercase()

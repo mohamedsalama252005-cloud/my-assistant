@@ -476,25 +476,46 @@ class AssistantService : Service() {
     }
 
     private fun askGemini(apiKey: String, wav: ByteArray): GeminiClient.Reply {
-        var model = prefs.model.ifBlank { prefs.resolvedModel }
-        if (model.isBlank()) {
-            model = runBlocking { GeminiClient.pickModel(apiKey) }
-            prefs.resolvedModel = model
-            Diag.add("picked model " + model)
+        val order = LinkedHashSet<String>()
+        prefs.model.takeIf { it.isNotBlank() }?.let { order.add(it) }
+        prefs.resolvedModel.takeIf { it.isNotBlank() }?.let { order.add(it) }
+        try {
+            order.addAll(runBlocking { GeminiClient.rankedModels(apiKey) }.take(4))
+        } catch (t: Throwable) {
+            Diag.add("could not list models: " + (t.message ?: ""))
         }
-        Diag.add("gemini model=" + model + " keyLen=" + apiKey.length)
-        return try {
-            runBlocking {
-                GeminiClient.ask(apiKey, model, SystemPrompt.text(), memory.recent(12), wav)
-            }
-        } catch (e: GeminiClient.ModelGoneException) {
-            Diag.add("model " + model + " gone, re-picking")
-            val fresh = runBlocking { GeminiClient.pickModel(apiKey) }
-            prefs.resolvedModel = fresh
-            runBlocking {
-                GeminiClient.ask(apiKey, fresh, SystemPrompt.text(), memory.recent(12), wav)
+        if (order.isEmpty()) throw IllegalStateException("مفيش موديل متاح")
+
+        var last: Throwable? = null
+        for (model in order) {
+            Diag.add("gemini try model=" + model + " keyLen=" + apiKey.length)
+            var attempt = 0
+            while (attempt < 2) {
+                attempt++
+                try {
+                    val reply = runBlocking {
+                        GeminiClient.ask(apiKey, model, SystemPrompt.text(), memory.recent(12), wav)
+                    }
+                    prefs.resolvedModel = model
+                    Diag.add("gemini ok on " + model)
+                    return reply
+                } catch (e: Throwable) {
+                    last = e
+                    val msg = e.message ?: ""
+                    Diag.add("gemini model=" + model + " attempt=" + attempt + " failed: " + msg.take(220))
+                    val retryable = msg.contains("HTTP 5")
+                    val tryNextModel = msg.contains("HTTP 404") || msg.contains("HTTP 400") ||
+                        msg.contains("HTTP 5")
+                    if (retryable && attempt < 2) {
+                        sleep(800)
+                        continue
+                    }
+                    if (tryNextModel) break
+                    throw e
+                }
             }
         }
+        throw last ?: IllegalStateException("مفيش موديل رد")
     }
 
     private fun friendly(t: Throwable): String {
