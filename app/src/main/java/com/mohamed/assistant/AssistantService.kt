@@ -396,33 +396,40 @@ class AssistantService : Service() {
 
         var pcm = ShortArray(WakeWordDetector.CHUNK * 64)
         var pcmLen = 0
-        val chunk = ShortArray(WakeWordDetector.CHUNK)
-        var speech = 0
-        var silence = 0
-        var total = 0
-        val maxChunks = 190
+        val buf = ShortArray(WakeWordDetector.CHUNK)
+        var speechSamples = 0
+        var silenceSamples = 0
+        var totalSamples = 0
+        val maxSamples = 15 * WakeWordDetector.SAMPLE_RATE
+        val speechStop = (1.1f * WakeWordDetector.SAMPLE_RATE).toInt()
+        val speechNeeded = (0.24f * WakeWordDetector.SAMPLE_RATE).toInt()
+        val giveUpAfter = (2.1f * WakeWordDetector.SAMPLE_RATE).toInt()
 
-        while (running && total < maxChunks) {
-            val n = record.read(chunk, 0, chunk.size)
-            if (n != chunk.size) continue
-            total++
-            if (pcmLen + chunk.size > pcm.size) pcm = pcm.copyOf(pcm.size * 2)
-            System.arraycopy(chunk, 0, pcm, pcmLen, chunk.size)
-            pcmLen += chunk.size
-            if (level01(chunk) > 0.015f) {
-                speech++
-                silence = 0
-            } else {
-                silence++
+        while (running && totalSamples < maxSamples) {
+            val n = record.read(buf, 0, buf.size)
+            if (n <= 0) continue
+            totalSamples += n
+            if (pcmLen + n > pcm.size) {
+                var newSize = pcm.size * 2
+                while (newSize < pcmLen + n) newSize *= 2
+                pcm = pcm.copyOf(newSize)
             }
-            if (speech >= 3 && silence >= 14) break
-            if (speech == 0 && total >= 26) break
+            System.arraycopy(buf, 0, pcm, pcmLen, n)
+            pcmLen += n
+            val level = level01(if (n == buf.size) buf else buf.copyOf(n))
+            if (level > 0.015f) {
+                speechSamples += n
+                silenceSamples = 0
+            } else {
+                silenceSamples += n
+            }
+            if (speechSamples >= speechNeeded && silenceSamples >= speechStop) break
+            if (speechSamples == 0 && totalSamples >= giveUpAfter) break
         }
-        Diag.add("recorded speech=" + speech + " silence=" + silence + " chunks=" + total + " samples=" + pcmLen)
+        Diag.add("recorded speechSamples=" + speechSamples + " silence=" + silenceSamples + " total=" + totalSamples)
 
-        if (speech < 3 || pcmLen < 6400) {
+        if (speechSamples < speechNeeded || pcmLen < 6400) {
             Diag.add("nothing said")
-            if (pttRequested) return
             return
         }
 
